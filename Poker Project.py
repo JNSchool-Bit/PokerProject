@@ -6,6 +6,8 @@ no = ("no", "n", "nah", "nope")
 start_game = False
 
 print("Welcome to the game of Poker: Texas Hold'em!")
+print("House rule: no side pots. Any player who reaches showdown can win the")
+print("entire pot, even after a short all-in call. Raises stop after an all-in.")
 
 # Ask if the player understands the rules
 
@@ -48,6 +50,14 @@ BETTING ACTIONS
 - CALL: Match the current bet.
 - RAISE: Increase the current bet.
 - FOLD: Give up your hand.
+- ALL-IN CALL: If a call costs more than your balance, commit what remains.
+  You stay in the hand but cannot bet again.
+
+HOUSE RULE FOR THIS SCHOOL PROJECT
+- There are no side pots. Every player who reaches showdown, including a
+  short-stack all-in player, can win the entire single pot.
+- No further raises are allowed after a player goes all-in.
+- This differs from standard Texas Hold'em.
 
 HAND RANKINGS (Strongest to Weakest)
 1. Royal Flush
@@ -194,6 +204,178 @@ def next_active_player(players, position):
 
     return next_position
 
+# POKER HAND EVALUATION
+
+def score_five_cards(cards):
+
+    rank_names = ["2", "3", "4", "5", "6", "7", "8",
+                  "9", "10", "Jack", "Queen", "King", "Ace"]
+
+    values = []
+    suits = []
+
+    # Separate ranks and suits
+    for card in cards:
+        parts = card.split(" of ")
+        values.append(rank_names.index(parts[0]) + 2)
+        suits.append(parts[1])
+
+    values.sort(reverse=True)
+
+    # Count how many times each rank appears
+    counts = {}
+
+    for value in values:
+        if value not in counts:
+            counts[value] = 0
+
+        counts[value] += 1
+
+    # Organize groups by quantity, then rank
+    groups = []
+
+    for value in counts:
+        groups.append((counts[value], value))
+
+    groups.sort(reverse=True)
+
+    # Check for flush
+    flush = True
+
+    for suit in suits:
+        if suit != suits[0]:
+            flush = False
+
+    # Check for straight
+    unique_values = set(values)
+
+    # Allow Ace to count as 1
+    if 14 in unique_values:
+        unique_values.add(1)
+
+    straight_high = 0
+
+    for high in range(14, 4, -1):
+        found = 0
+
+        for value in range(high - 4, high + 1):
+            if value in unique_values:
+                found += 1
+
+        if found == 5:
+            straight_high = high
+            break
+
+    # Return hand category and tiebreaker values
+
+    if flush and straight_high > 0:
+        return (8, straight_high)
+
+    elif groups[0][0] == 4:
+        return (7, groups[0][1], groups[1][1])
+
+    elif groups[0][0] == 3 and groups[1][0] == 2:
+        return (6, groups[0][1], groups[1][1])
+
+    elif flush:
+        return (5,) + tuple(values)
+
+    elif straight_high > 0:
+        return (4, straight_high)
+
+    elif groups[0][0] == 3:
+        return (3, groups[0][1], groups[1][1], groups[2][1])
+
+    elif groups[0][0] == 2 and groups[1][0] == 2:
+        return (2, groups[0][1], groups[1][1], groups[2][1])
+
+    elif groups[0][0] == 2:
+        return (1, groups[0][1], groups[1][1],
+                groups[2][1], groups[3][1])
+
+    else:
+        return (0,) + tuple(values)
+
+
+# Find the strongest 5-card hand from 7 cards
+
+def best_poker_hand(cards):
+
+    best_score = (-1,)
+
+    for five_cards in combinations(cards, 5):
+
+        score = score_five_cards(five_cards)
+
+        if score > best_score:
+            best_score = score
+
+    return best_score
+
+# BOT HAND STRENGTH
+def bot_hand_strength(player, community_cards):
+    hand = player["hand"]
+
+    if len(community_cards) == 0:
+        rank_names = ["2", "3", "4", "5", "6", "7", "8",
+                      "9", "10", "Jack", "Queen", "King", "Ace"]
+        first = hand[0].split(" of ")
+        second = hand[1].split(" of ")
+        value1 = rank_names.index(first[0]) + 2
+        value2 = rank_names.index(second[0]) + 2
+        suited = first[1] == second[1]
+        gap = abs(value1 - value2)
+
+        if value1 == value2 and value1 >= 11:
+            return 3  # Premium pocket pair
+        elif value1 == value2 or (value1 >= 11 and value2 >= 11):
+            return 2  # Pair or two high cards
+        elif (suited and gap <= 2) or value1 >= 12 or value2 >= 12:
+            return 1  # Connected suited cards or one high card
+        return 0
+
+    # From the flop onward, the available cards contain at least five cards.
+    category = best_poker_hand(hand + community_cards)[0]
+    if category >= 6:
+        return 3  # Full house or better
+    elif category >= 2:
+        return 2  # Two pair through flush
+    elif category == 1:
+        return 1  # One pair
+    return 0  # High card
+
+
+def choose_bot_action(player, players, community_cards, highest_bet, to_call):
+    strength = bot_hand_strength(player, community_cards)
+    stage = {0: 0, 3: 1, 4: 2, 5: 3}[len(community_cards)]
+
+    # Percent chances and chip amounts are simple, adjustable project rules.
+    fold_chances = [55, 25, 8, 0]
+    raise_chances = [5, 15, 35, 60]
+    raise_sizes = [10, 20, 40, 70]
+    raise_chance = raise_chances[strength] + stage * 3
+    raise_to = highest_bet + raise_sizes[strength] + stage * 10
+    raise_cost = raise_to - player["current_bet"]
+    can_raise = raise_cost <= player["balance"]
+
+    # Single-pot house rule: once someone is all-in, no more raises.
+    for other in players:
+        if other["all_in"] and not other["folded"]:
+            can_raise = False
+
+    choice = random.randrange(100)
+    if to_call == 0:
+        if can_raise and choice < raise_chance:
+            return "raise", raise_cost
+        return "check", 0
+
+    if choice < fold_chances[strength]:
+        return "fold", 0
+    elif can_raise and choice < fold_chances[strength] + raise_chance:
+        return "raise", raise_cost
+    return "call", 0  # A short call commits the remaining chips.
+
+
 def betting_round(players, pot, first_position, round_name, community_cards):
 
     print("\n---", round_name, "BETTING ---")
@@ -229,26 +411,17 @@ def betting_round(players, pot, first_position, round_name, community_cards):
 
         player = players[position]
         to_call = highest_bet - player["current_bet"]
+        raises_frozen = False
+        for other in players:
+            if other["all_in"] and not other["folded"]:
+                raises_frozen = True
 
         print("\nIt is", player["name"] + "'s turn.")
 
         # BOT DECISION
         if player["bot"]:
-
-            if to_call == 0:
-                action = "check"
-
-            elif player["balance"] < to_call:
-                action = "fold"
-
-            else:
-                choice = random.randrange(5)
-
-                if choice == 0:
-                    action = "fold"
-                else:
-                    action = "call"
-
+            action, raise_cost = choose_bot_action(
+                player, players, community_cards, highest_bet, to_call)
             print(player["name"], "chooses to", action)
 
         # HUMAN DECISION
@@ -279,7 +452,12 @@ def betting_round(players, pot, first_position, round_name, community_cards):
             while True:
 
                 if to_call == 0:
-                    print("\nOptions: Check (K), Raise (R), Fold (F)")
+                    if raises_frozen:
+                        print("\nOptions: Check (K), Fold (F)")
+                    else:
+                        print("\nOptions: Check (K), Raise (R), Fold (F)")
+                elif raises_frozen:
+                    print("\nOptions: Call (C), Fold (F)")
                 else:
                     print("\nOptions: Call (C), Raise (R), Fold (F)")
 
@@ -304,12 +482,10 @@ def betting_round(players, pot, first_position, round_name, community_cards):
                     break
 
                 elif action == "call" and to_call > 0:
-                    if player["balance"] >= to_call:
-                        break
-                    else:
-                        print("You cannot afford to call.")
+                    # Calling with less than the full amount means going all-in.
+                    break
 
-                elif action == "raise":
+                elif action == "raise" and not raises_frozen:
 
                     minimum_raise = highest_bet + 10
                     print("Minimum raise-to amount:", minimum_raise)
@@ -348,16 +524,22 @@ def betting_round(players, pot, first_position, round_name, community_cards):
             print(player["name"], "checks.")
 
         elif action == "call":
-            player["balance"] -= to_call
-            player["current_bet"] += to_call
-            pot += to_call
-
-            print(player["name"], "calls", to_call, "chips.")
+            call_amount = min(to_call, player["balance"])
+            player["balance"] -= call_amount
+            player["current_bet"] += call_amount
+            pot += call_amount
+            if player["balance"] == 0:
+                player["all_in"] = True
+                print(player["name"], "calls", call_amount, "chips and is all-in.")
+            else:
+                print(player["name"], "calls", call_amount, "chips.")
 
         elif action == "raise":
             player["balance"] -= raise_cost
             player["current_bet"] += raise_cost
             pot += raise_cost
+            if player["balance"] == 0:
+                player["all_in"] = True
 
             highest_bet = player["current_bet"]
 
@@ -539,226 +721,9 @@ while True:
     print("\nReady for pre-flop betting!")
 
     # PRE-FLOP BETTING
-
-    print("\n--- PRE-FLOP BETTING ---")
-    input("Press Enter to begin betting...")
-
-    # Find the highest bet already placed (the blinds)
-    highest_bet = 0
-
-    for player in players:
-        if player["current_bet"] > highest_bet:
-            highest_bet = player["current_bet"]
-
-
-    # Betting starts immediately after the big blind
-    position = (big_blind + 1) % len(players)
-
-    # Track which players still need to take action
-    pending = []
-
-    for i in range(len(players)):
-        if not players[i]["folded"] and not players[i]["all_in"]:
-            pending.append(i)
-
-
-    # Continue until everyone has responded
-    while len(pending) > 0:
-
-        # Check how many players remain in the hand
-        remaining = 0
-
-        for player in players:
-            if not player["folded"]:
-                remaining += 1
-
-        if remaining == 1:
-            print("\nEveryone else has folded!")
-            break
-
-        # Skip players who don't need another turn
-        if position not in pending:
-            position = (position + 1) % len(players)
-            continue
-
-        player = players[position]
-
-        # Calculate how much this player owes
-        to_call = highest_bet - player["current_bet"]
-
-        print("\nIt is", player["name"] + "'s turn.")
-
-
-        # BOT DECISION
-        if player["bot"]:
-
-            # Temporary simple AI
-            if to_call == 0:
-                action = "check"
-
-            elif player["balance"] < to_call:
-                action = "fold"
-
-            else:
-                choice = random.randrange(5)
-
-                if choice == 0:
-                    action = "fold"
-                else:
-                    action = "call"
-
-            print(player["name"], "chooses to", action)
-
-
-        # HUMAN DECISION
-        else:
-            print("\nYour balance:", player["balance"])
-            print("Current pot:", pot)
-
-            # Remind the human player of their private cards
-            print("\n--- YOUR CARDS ---")
-
-            for card in player["hand"]:
-                print(card)
-
-            print("\nCommunity Cards:")
-
-            if len(community_cards) == 0:
-                print("No community cards revealed yet.")
-
-            else:
-                for card in community_cards:
-                    print(card)
-
-            print("Highest bet:", highest_bet)
-            print("Your contribution:", player["current_bet"])
-            print("Amount to call:", to_call)
-
-            while True:
-
-                if to_call == 0:
-                    print("\nOptions: Check (K), Raise (R), Fold (F)")
-                else:
-                    print("\nOptions: Call (C), Raise (R), Fold (F)")
-
-                action = input("What would you like to do? ").strip().lower()
-
-                # Convert abbreviations into full commands
-                if action == "c":
-                    action = "call"
-                elif action == "r":
-                    action = "raise"
-                elif action == "f":
-                    action = "fold"
-                elif action == "k":
-                    action = "check"
-
-                # Validate the selected action
-                if action == "fold":
-                    break
-
-                elif action == "check" and to_call == 0:
-                    break
-
-                elif action == "call" and to_call > 0:
-                    if player["balance"] >= to_call:
-                        break
-                    else:
-                        print("You cannot afford to call. Please fold.")
-
-                elif action == "raise":
-
-                    # Minimum raise is 10 chips above the highest bet
-                    minimum_raise = highest_bet + 10
-
-                    print("Current highest bet:", highest_bet)
-                    print("Minimum total bet after raising:", minimum_raise)
-
-                    while True:
-
-                        amount = input("What total amount would you like to raise to? ").strip()
-
-                        # Check if the amount is a whole number
-                        if amount.isdigit():
-
-                            raise_to = int(amount)
-
-                            # Calculate additional chips required
-                            raise_cost = raise_to - player["current_bet"]
-
-                            if raise_to < minimum_raise:
-                                print("Your raise must be at least", minimum_raise, "chips in total.")
-
-                            elif raise_cost > player["balance"]:
-                                print("You do not have enough chips for that raise.")
-
-                            else:
-                                break
-
-                        else:
-                            print("Please enter a valid whole number.")
-
-                    break
-
-                else:
-                    print("Invalid action. Please try again.")
-
-        # APPLY THE CHOSEN ACTION
-
-        if action == "fold":
-            player["folded"] = True
-            print(player["name"], "folds.")
-
-
-        elif action == "check":
-            print(player["name"], "checks.")
-
-
-        elif action == "call":
-            player["balance"] -= to_call
-            player["current_bet"] += to_call
-            pot += to_call
-
-            print(player["name"], "calls", to_call, "chips.")
-
-
-
-
-        elif action == "raise":
-
-            # raise_cost was already calculated from the player's input
-
-            player["balance"] -= raise_cost
-
-            player["current_bet"] += raise_cost
-
-            pot += raise_cost
-
-            highest_bet = player["current_bet"]
-
-            print(player["name"], "raises to", highest_bet, "chips.")
-
-            # Everyone else must respond to the new bet
-
-            pending = []
-
-            for i in range(len(players)):
-
-                if i != position:
-
-                    if not players[i]["folded"] and not players[i]["all_in"]:
-                        pending.append(i)
-
-        # Player has finished their action
-        if position in pending:
-            pending.remove(position)
-
-        # Move clockwise to the next player
-        position = (position + 1) % len(players)
-
-
-    print("\n--- PRE-FLOP BETTING FINISHED ---")
-    print("Current pot:", pot, "chips")
+    # The same betting rules handle blinds, later streets, and all-in calls.
+    first_position = (big_blind + 1) % len(players)
+    pot = betting_round(players, pot, first_position, "PRE-FLOP", community_cards)
 
     for player in players:
         if player["folded"]:
@@ -957,114 +922,6 @@ while True:
             winner["balance"] += pot
             pot = 0
             hand_over = True
-
-    # POKER HAND EVALUATION
-
-    def score_five_cards(cards):
-
-        rank_names = ["2", "3", "4", "5", "6", "7", "8",
-                      "9", "10", "Jack", "Queen", "King", "Ace"]
-
-        values = []
-        suits = []
-
-        # Separate ranks and suits
-        for card in cards:
-            parts = card.split(" of ")
-            values.append(rank_names.index(parts[0]) + 2)
-            suits.append(parts[1])
-
-        values.sort(reverse=True)
-
-        # Count how many times each rank appears
-        counts = {}
-
-        for value in values:
-            if value not in counts:
-                counts[value] = 0
-
-            counts[value] += 1
-
-        # Organize groups by quantity, then rank
-        groups = []
-
-        for value in counts:
-            groups.append((counts[value], value))
-
-        groups.sort(reverse=True)
-
-        # Check for flush
-        flush = True
-
-        for suit in suits:
-            if suit != suits[0]:
-                flush = False
-
-        # Check for straight
-        unique_values = set(values)
-
-        # Allow Ace to count as 1
-        if 14 in unique_values:
-            unique_values.add(1)
-
-        straight_high = 0
-
-        for high in range(14, 4, -1):
-            found = 0
-
-            for value in range(high - 4, high + 1):
-                if value in unique_values:
-                    found += 1
-
-            if found == 5:
-                straight_high = high
-                break
-
-        # Return hand category and tiebreaker values
-
-        if flush and straight_high > 0:
-            return (8, straight_high)
-
-        elif groups[0][0] == 4:
-            return (7, groups[0][1], groups[1][1])
-
-        elif groups[0][0] == 3 and groups[1][0] == 2:
-            return (6, groups[0][1], groups[1][1])
-
-        elif flush:
-            return (5,) + tuple(values)
-
-        elif straight_high > 0:
-            return (4, straight_high)
-
-        elif groups[0][0] == 3:
-            return (3, groups[0][1], groups[1][1], groups[2][1])
-
-        elif groups[0][0] == 2 and groups[1][0] == 2:
-            return (2, groups[0][1], groups[1][1], groups[2][1])
-
-        elif groups[0][0] == 2:
-            return (1, groups[0][1], groups[1][1],
-                    groups[2][1], groups[3][1])
-
-        else:
-            return (0,) + tuple(values)
-
-
-    # Find the strongest 5-card hand from 7 cards
-
-    def best_poker_hand(cards):
-
-        best_score = (-1,)
-
-        for five_cards in combinations(cards, 5):
-
-            score = score_five_cards(five_cards)
-
-            if score > best_score:
-                best_score = score
-
-        return best_score
 
     # SHOWDOWN
 
